@@ -118,13 +118,19 @@ export async function handleAdmin(ctx) {
     ctx.reloadSocket();return;
   }
   if(cmd==='update'){
-    const hook=process.env.RENDER_DEPLOY_HOOK;
-    if(!hook) return ctx.reply('El servicio de actualización no está configurado.');
-    const url=new URL(hook);
-    if(url.protocol!=='https:' || url.hostname!=='api.render.com' || !url.pathname.startsWith('/deploy/')) return ctx.reply('Hook no válido.');
+    // Responde antes de contactar el servicio; nunca muestra el enlace secreto.
     await ctx.reply('Actualizando bot…');
-    const result=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000)});
-    return ctx.reply(result.ok?'Actualización iniciada.':'No se pudo iniciar la actualización.');
+    const hook=process.env.BOT_DEPLOY_HOOK || process.env.RENDER_DEPLOY_HOOK;
+    if(!hook) return ctx.reply('Actualización no disponible: falta configurar el enlace de despliegue.');
+    try {
+      const url=new URL(hook);
+      if(url.protocol!=='https:' || url.username || url.password) return ctx.reply('Configuración de actualización inválida.');
+      const result=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000)});
+      return ctx.reply(result.ok?'Actualización iniciada. El bot se reiniciará al completar el despliegue.':'Actualización fallida: HTTP '+result.status+'.');
+    } catch(error){
+      console.error('[UPDATE]',error?.name || 'Error');
+      return ctx.reply('No se pudo iniciar la actualización. Revisa la configuración o la conexión.');
+    }
   }
   await ctx.reply('Reiniciando bot…');
   setTimeout(()=>process.kill(process.pid,'SIGTERM'),500).unref();
