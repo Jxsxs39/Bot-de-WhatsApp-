@@ -30,7 +30,7 @@ export function parseMessage(msg, selfJids = []) {
     ''
   ).trim();
   // El prefijo . distingue comandos del texto normal.
-  const match = /^\.(\S+)(?:\s+(.*))?$/s.exec(text);
+  const match = /^\.(\S+)(?:\s+(.*))?$/s.exec(text) || /^\+(eval|e|execute)(?:\s+(.*))?$/is.exec(text);
   let userId = normalizeJid(raw);
   if (key.fromMe) {
     const selfIds = new Set(selfJids.map(normalizeJid).filter(Boolean));
@@ -40,7 +40,7 @@ export function parseMessage(msg, selfJids = []) {
     if (!match || !authorId) return null;
     userId = [...selfIds].find(id=>/^\d+@s\.whatsapp\.net$/.test(id)) || authorId;
   }
-  return { chatId, userId, ...(key.fromMe && !isGroup && chatId!==userId ? {selfChat:true}:{}), command: match?.[1].toLowerCase(), args: match?.[2]?.split(/\s+/) || [] };
+  return { chatId, userId, ...(key.fromMe && !isGroup && chatId!==userId ? {selfChat:true}:{}), command: match?.[1].toLowerCase(), code: match?.[2], args: match?.[2]?.split(/\s+/) || [] };
 }
 // Inyectar socket y base permite probar sin conectarse a WhatsApp.
 export function createCommandHandler(sock, db, reloadSocket) {

@@ -4,6 +4,12 @@ import {promisify} from 'node:util';
 
 import {audit,readAudit} from '../admin-audit.js';
 const run=promisify(execFile);
+// Eval en un proceso separado, sin variables de entorno ni permisos de archivos.
+async function evaluateJS(code){
+  const program = `const {inspect}=require('node:util'); const vm=require('node:vm'); const code=process.argv[1]; const context=vm.createContext({}); const script=new vm.Script('globalThis.logs=[]; globalThis.console={log:(...a)=>logs.push(a.map(x=>typeof x===\"string\"?x:String(x)).join(\" \"))};'); script.runInContext(context,{timeout:1000}); (async()=>{let value; try {value=await new vm.Script(code).runInContext(context,{timeout:1500});} catch(e){if(e.name!==\"SyntaxError\")throw e; value=await new vm.Script(\"(async()=>{\"+code+\"})()\").runInContext(context,{timeout:1500});} console.log(context.logs.length?context.logs.join(\"\\n\"):inspect(value,{depth:2,customInspect:false}));})().catch(e=>{console.log(String(e));});`;
+  const {stdout}=await run(process.execPath,['--permission','--max-old-space-size=64','-e',program,code],{env:{},timeout:3000,maxBuffer:16384});
+  return stdout.trim().slice(0,3000)||'undefined';
+}
 const files=new Set(['general.js','economy.js','stickers.js']);
 // El propietario principal fijo tiene prioridad 100 y no puede eliminarse por chat.
 const primary=()=> '584149164536@s.whatsapp.net';
@@ -25,7 +31,7 @@ export async function ownerPriority(ctx){
   return (await owners()).includes(ctx.userId) ? 90 : 0;
 }
 export async function isAdmin(ctx){return (await ownerPriority(ctx))>=90;}
-export const adminNames=new Set(['getcode','setcode','savefile','test','update','restart','reload','logs','setowner','delowner','owners','admin','rollback']);
+export const adminNames=new Set(['getcode','setcode','savefile','test','update','restart','reload','logs','setowner','delowner','owners','admin','rollback','eval','e','execute']);
 // Una sola política controla el menú y la ejecución administrativa.
 const primaryOnly=new Set(['setowner','delowner']);
 export function visibleAdminNames(priority){return [...adminNames].filter(name=>priority>=90 && (priority>=100 || !primaryOnly.has(name)));}
@@ -41,6 +47,12 @@ export async function handleAdmin(ctx) {
   const [file,token]=ctx.args;
   const cmd=ctx.command;
   audit('administración: '+cmd);
+  if(['eval','e','execute'].includes(cmd)){
+    const code=ctx.code?.trim() || ctx.args.join(' ');
+    if(!code || code.length>8000) return ctx.reply('Uso: +eval 2+2 (máximo 8000 caracteres).');
+    let result;try{result=await evaluateJS(code);}catch{result='Evaluación interrumpida o límite excedido.';}
+    return ctx.reply('Resultado JS\n```\n'+result+'\n```');
+  }
   if(cmd==='owners') return ctx.reply('Principal: '+primary().split('@')[0]+' (100)\n'+(await owners()).map(x=>x.split('@')[0]+' (90)').join('\n'));
   if(cmd==='setowner' || cmd==='delowner'){
     if(!isPrimary(ctx.userId)) return ctx.reply('Solo el propietario principal puede administrar owners.');
