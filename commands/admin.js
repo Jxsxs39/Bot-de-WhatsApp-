@@ -27,8 +27,19 @@ function authenticatedSender(ctx){
 export async function ownerPriority(ctx){
   // Los permisos dependen del remitente autenticado, no del tipo de chat.
   if(!authenticatedSender(ctx)) return 0;
-  if(isPrimary(ctx.userId)) return 100;
-  return (await owners()).includes(ctx.userId) ? 90 : 0;
+  // Conserva los dos identificadores autenticados del mensaje y resuelve sus equivalencias.
+  const ids=new Set([ctx.userId,...(ctx.senderIds || [])].filter(id=>typeof id==='string' && /^\d+@(s\.whatsapp\.net|lid)$/.test(id)));
+  if([...ids].some(isPrimary)) return 100;
+  const map=ctx.sock?.signalRepository?.lidMapping;
+  for(const id of [...ids]){
+    try{
+      const other=id.endsWith('@lid')?await map?.getPNForLID(id):await map?.getLIDForPN(id);
+      if(typeof other==='string' && /^\d+@(s\.whatsapp\.net|lid)$/.test(other)) ids.add(other);
+    }catch{}
+  }
+  if([...ids].some(isPrimary)) return 100;
+  const list=await owners();
+  return [...ids].some(id=>list.includes(id)) ? 90 : 0;
 }
 export async function isAdmin(ctx){return (await ownerPriority(ctx))>=90;}
 export const adminNames=new Set(['getcode','setcode','savefile','test','update','restart','reload','logs','setowner','delowner','owners','admin','rollback','eval','e','execute']);
@@ -55,7 +66,7 @@ export async function handleAdmin(ctx) {
   }
   if(cmd==='owners') return ctx.reply('Principal: '+primary().split('@')[0]+' (100)\n'+(await owners()).map(x=>x.split('@')[0]+' (90)').join('\n'));
   if(cmd==='setowner' || cmd==='delowner'){
-    if(!isPrimary(ctx.userId)) return ctx.reply('Solo el propietario principal puede administrar owners.');
+    if(priority<100) return ctx.reply('Solo el propietario principal puede administrar owners.');
     // Usa las menciones reales de WhatsApp o el autor del mensaje citado.
     const info=Object.values(ctx.rawMessage?.message || {}).find(x=>x?.contextInfo)?.contextInfo;
     const mentions=info?.mentionedJid || [];
