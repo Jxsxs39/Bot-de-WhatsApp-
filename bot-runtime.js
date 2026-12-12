@@ -50,6 +50,23 @@ async function connect() {
     setTimeout(()=>{if(!stopping && socket===sock) sock.end(undefined);},500).unref();
   },subbots);
   let pairingRequested=false;
+  let watchdog, probing=false, failures=0, openedAt=0, lastMessageAt=0;
+  // Comprueba el transporte con una consulta IQ; el silencio de los chats no es un fallo.
+  const checkSocket=async()=>{
+    if(probing||stopping||socket!==sock||!openedAt) return;
+    probing=true;
+    let timeout;
+    try {
+      if(typeof sock.query!=='function') {console.warn('[WATCHDOG] El proveedor no expone consulta de conexión.');clearInterval(watchdog);return;}
+      await Promise.race([sock.query({tag:'iq',attrs:{to:'s.whatsapp.net',type:'get',xmlns:'w:p'},content:[{tag:'ping',attrs:{}}]},10000),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error('timeout')),12000);})]);
+      failures=0;
+      console.log('[WATCHDOG] Transporte responde; segundos desde último evento:',Math.floor((Date.now()-(lastMessageAt||openedAt))/1000));
+    } catch(error){
+      failures++;
+      console.warn('[WATCHDOG] Consulta fallida:',failures,'/ 2');
+      if(failures>=2 && !stopping && socket===sock){console.warn('[WATCHDOG] Reconectando socket sin borrar sesión.');sock.end(undefined);}
+    } finally {clearTimeout(timeout);probing=false;}
+  };
   // Espera la señal QR de Baileys: indica que el servidor está listo para vincular.
   const requestCode=async()=>{
     if(pairingRequested || state.creds.registered || stopping || socket!==sock) return;
@@ -65,6 +82,7 @@ async function connect() {
   // La cola evita escrituras y procesamiento simultáneos fuera de orden.
   const onCreds=()=>{queue=queue.then(saveCreds).catch(()=>console.error('No se pudo guardar la sesión'));};
   const onMessages=({messages=[],type})=>{
+    if(messages.length) lastMessageAt=Date.now();
     // Registra solo metadatos del evento, nunca el texto ni los números.
     const timestamp=Number(messages[0]?.messageTimestamp);
     const ageSeconds=Number.isFinite(timestamp)?Math.max(0,Math.floor(Date.now()/1000-timestamp)):'desconocida';
@@ -79,6 +97,7 @@ async function connect() {
   };
   // Retira los listeners del socket anterior para evitar respuestas duplicadas.
   const cleanup=()=>{
+    clearInterval(watchdog);
     sock.ev.off('creds.update',onCreds);
     sock.ev.off('messages.upsert',onMessages);
     sock.ev.off('connection.update',onConnection);
@@ -87,7 +106,7 @@ async function connect() {
   const onConnection=({connection,lastDisconnect,qr})=>{
     if(socket!==sock||stopping) return;
     if(qr && !state.creds.registered) void requestCode();
-    if(connection==='open'){attempts=0;console.log('Historia Reiss conectada. Prefijo .; listener de mensajes activo.');}
+    if(connection==='open'){attempts=0;openedAt=Date.now();clearInterval(watchdog);watchdog=setInterval(()=>void checkSocket(),30000);watchdog.unref();console.log('Historia Reiss conectada. Prefijo .; vigilancia de conexión activa.');}
     if(connection==='close'){
       cleanup();socket=null;
       const code=lastDisconnect?.error?.output?.statusCode;
