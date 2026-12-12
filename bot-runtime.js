@@ -14,6 +14,7 @@ process.umask(0o077);
 const db=new Database();
 let socket, retry, stopping=false, attempts=0, queue=Promise.resolve(), rl;
 let subbots;
+let lastBufferRecovery=0;
 const messageDeduplicator=new MessageDeduplicator();
 // Render y otros servidores sin terminal pueden proporcionar el número por variable de entorno.
 // Render Web Service exige un puerto HTTP. No expone datos ni credenciales del bot.
@@ -43,7 +44,28 @@ async function connect() {
   if(!state.creds.registered && !/^\d{8,15}$/.test(phone || '')) throw new Error('Número internacional inválido');
   const {version}=await getBaileysVersion();
   if(stopping) return;
-  const sock=makeWASocket({version,auth:state,logger:pino({level:process.env.WHATSAPP_LOG_LEVEL || 'warn'}),browser:['Ubuntu','Chrome','22.04']});
+  // Detecta vaciados forzados repetidos del búfer sin depender del tráfico de los grupos.
+  let bufferWarnings=0, lastBufferWarning=0, recoveryTimer;
+  const logger=pino({level:process.env.WHATSAPP_LOG_LEVEL || 'warn',hooks:{logMethod(args,method){
+    const message=args.find(x=>typeof x==='string') || '';
+    if(message.includes('Buffer timeout reached')){
+      const now=Date.now();
+      bufferWarnings=now-lastBufferWarning<180000?bufferWarnings+1:1;
+      lastBufferWarning=now;
+      if(bufferWarnings>=2 && now-lastBufferRecovery>300000 && !recoveryTimer){
+        recoveryTimer=setTimeout(()=>{
+          recoveryTimer=undefined;
+          if(stopping||socket!==sock||!openedAt||bufferWarnings<2) return;
+          lastBufferRecovery=Date.now();
+          console.warn('[WATCHDOG] Bloqueos repetidos del búfer; recuperando conexión.');
+          sock.end(undefined);
+        },5000);
+        recoveryTimer.unref();
+      }
+    }
+    return method.apply(this,args);
+  }}});
+  const sock=makeWASocket({version,auth:state,logger,browser:['Ubuntu','Chrome','22.04']});
   socket=sock;
   // Recarga solo la conexión actual, conservando la sesión y la base de datos.
   const handler=createCommandHandler(sock,db,()=>{
@@ -82,7 +104,7 @@ async function connect() {
   // La cola evita escrituras y procesamiento simultáneos fuera de orden.
   const onCreds=()=>{queue=queue.then(saveCreds).catch(()=>console.error('No se pudo guardar la sesión'));};
   const onMessages=({messages=[],type})=>{
-    if(messages.length) lastMessageAt=Date.now();
+    if(messages.length) {lastMessageAt=Date.now();bufferWarnings=0;clearTimeout(recoveryTimer);recoveryTimer=undefined;}
     // Registra solo metadatos del evento, nunca el texto ni los números.
     const timestamp=Number(messages[0]?.messageTimestamp);
     const ageSeconds=Number.isFinite(timestamp)?Math.max(0,Math.floor(Date.now()/1000-timestamp)):'desconocida';
@@ -98,6 +120,7 @@ async function connect() {
   // Retira los listeners del socket anterior para evitar respuestas duplicadas.
   const cleanup=()=>{
     clearInterval(watchdog);
+    clearTimeout(recoveryTimer);
     sock.ev.off('creds.update',onCreds);
     sock.ev.off('messages.upsert',onMessages);
     sock.ev.off('connection.update',onConnection);
