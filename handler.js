@@ -21,7 +21,7 @@ export function parseMessage(msg, selfJids = []) {
   const candidates = (isGroup ? [key.participantAlt,key.participant] : [key.remoteJidAlt,chatId]).map(normalizeJid).filter(Boolean);
   const raw = candidates.find(id=>/^\d+@s\.whatsapp\.net$/.test(id)) || candidates[0];
   if (!raw || !/@(s\.whatsapp\.net|lid)$/.test(raw)) return null;
-  const content = normalizeMessageContent(msg.message);
+  const content = normalizeMessageContent(msg.message) || msg.message;
   const text = (
     content?.conversation ||
     content?.extendedTextMessage?.text ||

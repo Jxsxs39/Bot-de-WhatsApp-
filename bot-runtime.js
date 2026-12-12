@@ -43,7 +43,7 @@ async function connect() {
   if(!state.creds.registered && !/^\d{8,15}$/.test(phone || '')) throw new Error('Número internacional inválido');
   const {version}=await getBaileysVersion();
   if(stopping) return;
-  const sock=makeWASocket({version,auth:state,logger:pino({level:'silent'}),browser:['Ubuntu','Chrome','22.04']});
+  const sock=makeWASocket({version,auth:state,logger:pino({level:process.env.WHATSAPP_LOG_LEVEL || 'warn'}),browser:['Ubuntu','Chrome','22.04']});
   socket=sock;
   // Recarga solo la conexión actual, conservando la sesión y la base de datos.
   const handler=createCommandHandler(sock,db,()=>{
@@ -64,13 +64,18 @@ async function connect() {
   };
   // La cola evita escrituras y procesamiento simultáneos fuera de orden.
   const onCreds=()=>{queue=queue.then(saveCreds).catch(()=>console.error('No se pudo guardar la sesión'));};
-  const onMessages=({messages,type})=>{
+  const onMessages=({messages=[],type})=>{
     // Registra solo metadatos del evento, nunca el texto ni los números.
     const timestamp=Number(messages[0]?.messageTimestamp);
     const ageSeconds=Number.isFinite(timestamp)?Math.max(0,Math.floor(Date.now()/1000-timestamp)):'desconocida';
     console.log('[EVENTO] messages.upsert:',type,'cantidad:',messages.length,'edad_segundos:',ageSeconds);
-    if(type!=='notify'||stopping||socket!==sock) { console.log('[EVENTO] Ignorado por tipo o estado del socket'); return; }
-    queue=queue.then(async()=>{for(const msg of messages) await messageDeduplicator.dispatch(handler,msg);}).catch(()=>console.error('[ERROR] Cola de mensajes'));
+    if(stopping||socket!==sock||!['notify','append'].includes(type)) { console.log('[EVENTO] Ignorado por tipo o estado del socket'); return; }
+    queue=queue.then(async()=>{for(const msg of messages) {
+      // Solo admite append recientes; nunca ejecuta comandos del historial antiguo.
+      const ts=Number(msg.messageTimestamp);
+      if(type==='append' && (!Number.isFinite(ts)||Math.abs(Date.now()/1000-ts)>30)) continue;
+      await messageDeduplicator.dispatch(handler,msg);
+    }}).catch(()=>console.error('[ERROR] Cola de mensajes'));
   };
   // Retira los listeners del socket anterior para evitar respuestas duplicadas.
   const cleanup=()=>{
@@ -82,7 +87,7 @@ async function connect() {
   const onConnection=({connection,lastDisconnect,qr})=>{
     if(socket!==sock||stopping) return;
     if(qr && !state.creds.registered) void requestCode();
-    if(connection==='open'){attempts=0;console.log('Historia Reiss conectada. Prefijo .');}
+    if(connection==='open'){attempts=0;console.log('Historia Reiss conectada. Prefijo .; listener de mensajes activo.');}
     if(connection==='close'){
       cleanup();socket=null;
       const code=lastDisconnect?.error?.output?.statusCode;
