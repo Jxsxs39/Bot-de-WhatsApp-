@@ -34,5 +34,5 @@ export function styleBotReply(text, command) {
   if (typeof text !== 'string' || plainTextCommands.has(command)) return text;
 
   const emoji = commandEmojis[command] || '✨';
-  return `╭─･ﾟ✧ 👑 *Historia Reiss* ${emoji} ✧ﾟ･─╮\n\n${text}\n\n╰─ ✨ _Con cariño, Historia_ ✨`;
+  return `╭─･ﾟ✧ 👑 *Historia Reiss* ${emoji} ✧ﾟ･─╮\n\n${text}`;
 }

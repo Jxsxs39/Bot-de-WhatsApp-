@@ -249,7 +249,7 @@ test('.ping confirma actividad y .tt guía a la descarga oficial',async()=>{
   assert.match(sent[0][1].text,/Pong/);
   assert.equal(sent[1][1].edit.id,'sent-1');
   assert.match(sent[0][1].text,/\*Historia Reiss\* 🏓/);
-  assert.match(sent[0][1].text,/_Con cariño, Historia_/);
+  assert.doesNotMatch(sent[0][1].text,/Con cariño, Historia/);
   assert.match(sent[2][1].text,/no descargo el video automáticamente/);
  }finally{await db.close();}
 });
