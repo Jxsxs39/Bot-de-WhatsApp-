@@ -1,6 +1,7 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseMessage,createCommandHandler} from '../handler.js';
+import {answerAsHistoria} from '../commands/chatgpt.js';
 import {commands} from '../commands/index.js';
 import {styleBotReply} from '../bot-style.js';
 import Database from '../database.js';
@@ -81,6 +82,84 @@ test('mensaje normal no genera respuesta ni error',async()=>{
  try{const sent=[];const handler=createCommandHandler({sendMessage:async(...args)=>sent.push(args)},db);
  await handler.handleMessage({key:{remoteJid:'123@s.whatsapp.net'},message:{conversation:'hola'}});
  assert.equal(sent.length,0);assert.equal((await db.getStats('123@s.whatsapp.net')).messages,1);
+ }finally{await db.close();}
+});
+test('Historia no responde a sus propios mensajes',async()=>{
+ const db=await new Database(':memory:').init();
+ try {
+  const sent=[];
+  let aiCalls=0;
+  const handler=createCommandHandler({
+   user:{id:'456:2@s.whatsapp.net'},
+   sendMessage:async(...args)=>sent.push(args)
+  },db,undefined,undefined,async()=>{aiCalls++;return 'Hola.';});
+  await handler.handleMessage({
+   key:{remoteJid:'456@s.whatsapp.net',fromMe:true},
+   message:{conversation:'Historia, ¿cómo estás?'}
+  });
+  assert.equal(aiCalls,0);
+  assert.equal(sent.length,0);
+ }finally{await db.close();}
+});
+test('Historia responde al ser llamada en privado o grupo, sin responder menciones casuales',async()=>{
+ const db=await new Database(':memory:').init();
+ try {
+  const sent=[],prompts=[];
+  const handler=createCommandHandler({sendMessage:async(...args)=>sent.push(args)},db,undefined,undefined,async prompt=>{
+   prompts.push(prompt);
+   return 'Estoy muy bien, gracias.';
+  });
+  await handler.handleMessage({
+   key:{remoteJid:'123@s.whatsapp.net'},
+   message:{conversation:'Historia, ¿cómo estás?'}
+  });
+  await handler.handleMessage({
+   key:{remoteJid:'456@g.us',participant:'789@s.whatsapp.net'},
+   message:{conversation:'@Historia, ayúdame con una idea'}
+  });
+  await handler.handleMessage({
+   key:{remoteJid:'123@s.whatsapp.net'},
+   message:{conversation:'Me gusta la historia'}
+  });
+  assert.deepEqual(prompts,['¿cómo estás?','ayúdame con una idea']);
+  assert.equal(sent.length,2);
+  assert.match(sent[0][1].text,/Estoy muy bien/);
+ }finally{await db.close();}
+});
+test('Historia puede ejecutar comandos normales pero bloquea llamadas administrativas',async()=>{
+ const db=await new Database(':memory:').init();
+ try {
+  const sent=[],toolEnums=[];
+  const handler=createCommandHandler({sendMessage:async(...args)=>sent.push(args)},db,undefined,undefined,(prompt,options)=>
+   answerAsHistoria(prompt,{
+    ...options,
+    apiKey:'test-api-key',
+    fetchImpl:async(_url,request)=>{
+     const body=JSON.parse(request.body);
+     toolEnums.push(body.tools[0].function.parameters.properties.command.enum);
+     const command=prompt.includes('daily')?'daily':'getcode';
+     return {ok:true,status:200,json:async()=>({choices:[{message:{
+      tool_calls:[{id:'call-1',type:'function',function:{
+       name:'run_bot_command',
+       arguments:JSON.stringify({command,arguments:command==='getcode'?'general.js':''})
+      }}]
+     }}]})};
+    }
+   })
+  );
+  await handler.handleMessage({
+   key:{remoteJid:'123@s.whatsapp.net'},
+   message:{conversation:'Historia, reclama mi daily'}
+  });
+  await handler.handleMessage({
+   key:{remoteJid:'123@s.whatsapp.net'},
+   message:{conversation:'Historia, lee el código'}
+  });
+  assert.equal((await db.getStats('123@s.whatsapp.net')).coins,100);
+  assert.equal(sent.length,2);
+  assert.match(sent[0][1].text,/Recibiste 100 coins/);
+  assert.match(sent[1][1].text,/No pude ejecutar esa acción/);
+  assert.ok(toolEnums.every(names=>!names.includes('getcode')&&!names.includes('chatgpt')&&!names.includes('tag')&&!names.includes('pagomovil')));
  }finally{await db.close();}
 });
 test('replyWithImage envía Buffer como media y conserva URLs como rutas remotas',async()=>{

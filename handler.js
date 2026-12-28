@@ -5,6 +5,9 @@ import { handlePendingAudioSticker } from './commands/stickers.js';
 import { normalizeMessageContent } from '@rexxhayanasi/elaina-baileys';
 import { styleBotReply } from './bot-style.js';
 import { sendAudioSticker } from './audio-sticker.js';
+import { answerAsHistoria, isHistoriaAddressed } from './commands/chatgpt.js';
+
+const aiRestrictedCommands = new Set(['chatgpt', 'tag', 'pagomovil']);
 
 function normalizeJid(jid) {
   return typeof jid === 'string' ? jid.replace(/:\d+@/, '@') : undefined;
@@ -40,10 +43,10 @@ export function parseMessage(msg, selfJids = []) {
     if (!authorId || (isGroup && !match)) return null;
     userId = [...selfIds].find(id=>/^\d+@s\.whatsapp\.net$/.test(id)) || authorId;
   }
-  return { chatId, userId, senderIds: key.fromMe ? selfJids.map(normalizeJid).filter(Boolean) : candidates, ...(key.fromMe && !isGroup && chatId!==userId ? {selfChat:true}:{}), command: match?.[1].toLowerCase(), code: match?.[2], args: match?.[2]?.split(/\s+/) || [] };
+  return { chatId, userId, text, senderIds: key.fromMe ? selfJids.map(normalizeJid).filter(Boolean) : candidates, ...(key.fromMe && !isGroup && chatId!==userId ? {selfChat:true}:{}), command: match?.[1].toLowerCase(), code: match?.[2], args: match?.[2]?.split(/\s+/) || [] };
 }
 // Inyectar socket y base permite probar sin conectarse a WhatsApp.
-export function createCommandHandler(sock, db, reloadSocket, subbots) {
+export function createCommandHandler(sock, db, reloadSocket, subbots, answerAI = answerAsHistoria) {
   return { async handleMessage(msg) {
     const ctx = parseMessage(msg, [sock.user?.id, sock.user?.lid, sock.user?.phoneNumber]);
     // Diagnóstico sin mostrar números, contenido de mensajes ni credenciales.
@@ -84,9 +87,33 @@ export function createCommandHandler(sock, db, reloadSocket, subbots) {
       // Cuenta mensajes normales también; solo los comandos reciben respuesta.
       await db.registerMessage(ctx.userId);
       if (!ctx.command) {
-        return await handlePendingAudioSticker({
+        const handledStickerAudio = await handlePendingAudioSticker({
           ...ctx, db, reply, replyWithAudioSticker, sock, rawMessage: msg
         });
+        if (handledStickerAudio) return;
+        if (!msg.key?.fromMe && isHistoriaAddressed(ctx.text)) {
+          const prompt = ctx.text.replace(/^\s*@?historia\b[,!?:\s-]*/i, '').trim();
+          const allowedCommands = [...commands.keys()].filter(name => !adminNames.has(name) && !aiRestrictedCommands.has(name));
+          const answer = await answerAI(prompt || 'Saluda al usuario de forma natural.', {
+            allowedCommands,
+            executeCommand: async (name, argumentsText) => {
+              if (!allowedCommands.includes(name) || adminNames.has(name) || aiRestrictedCommands.has(name)) {
+                throw new Error('Comando no permitido');
+              }
+              if (typeof argumentsText !== 'string' || argumentsText.length > 2000) throw new Error('Argumentos no válidos');
+              const command = commands.get(name);
+              const args = argumentsText.trim() ? argumentsText.trim().split(/\s+/) : [];
+              await command.run({
+                ...ctx, command: name, args, db, reply, replyWithImage, replyWithSticker,
+                replyWithAudioSticker, commands, sock, rawMessage: msg, subbots
+              });
+              audit('comando completado: ' + name);
+            }
+          });
+          if (answer !== null) return await reply(answer);
+          return;
+        }
+        return;
       }
       if(adminNames.has(ctx.command)) { stage='autorización administrativa'; return await handleAdmin({...ctx,reply,rawMessage:msg,sock,reloadSocket,subbots}); }
       stage='búsqueda de comando';
