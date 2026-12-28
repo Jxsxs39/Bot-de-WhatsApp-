@@ -1,4 +1,4 @@
-const API_URL = 'https://api.openai.com/v1/chat/completions';
+const DEFAULT_API_BASE_URL = 'https://api.openai.com/v1';
 const MAX_PROMPT_LENGTH = 4000;
 
 const historiaPersona = [
@@ -43,24 +43,49 @@ export class ChatGptRequestError extends Error {
   }
 }
 
+function getChatCompletionsUrl(baseUrl) {
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new ChatGptRequestError(
+      'INVALID_API_BASE_URL',
+      'AI API base URL is invalid',
+      'La URL base de la API de IA no es válida. Revisa BOTHOSTING_AI_BASE_URL.'
+    );
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new ChatGptRequestError(
+      'INVALID_API_BASE_URL',
+      'AI API base URL must use HTTPS and cannot contain credentials, query, or fragment',
+      'La URL base de la API de IA no es válida. Revisa BOTHOSTING_AI_BASE_URL.'
+    );
+  }
+  const path = url.pathname.replace(/\/+$/, '');
+  url.pathname = path.endsWith('/chat/completions') ? path : `${path}/chat/completions`;
+  return url.href;
+}
+
 export async function requestHistoriaAI(prompt, {
-  apiKey = process.env.OPENAI_API_KEY,
-  model = process.env.OPENAI_MODEL || 'gpt-4o-mini',
+  apiKey = process.env.BOTHOSTING_AI_API_KEY || process.env.OPENAI_API_KEY,
+  baseUrl = process.env.BOTHOSTING_AI_BASE_URL || process.env.OPENAI_BASE_URL || DEFAULT_API_BASE_URL,
+  model = process.env.BOTHOSTING_AI_MODEL || process.env.OPENAI_MODEL || 'gpt-4o-mini',
   fetchImpl = fetch,
   tools
 } = {}) {
   if (!apiKey) {
     throw new ChatGptRequestError(
       'NO_API_KEY',
-      'OPENAI_API_KEY is missing',
-      'La IA todavía no está configurada. Añade OPENAI_API_KEY en las variables del hosting.'
+      'No AI API key is configured',
+      'La IA todavía no está configurada. Añade BOTHOSTING_AI_API_KEY o OPENAI_API_KEY en las variables del hosting.'
     );
   }
 
+  const apiUrl = getChatCompletionsUrl(baseUrl);
   const systemPrompt = tools?.length
     ? `${historiaPersona} Comandos no administrativos disponibles: ${tools[0].function.parameters.properties.command.enum.map(name => `.${name} (${commandDescriptions[name] || 'ejecuta esa función del bot'})`).join('; ')}.`
     : historiaPersona;
-  const response = await fetchImpl(API_URL, {
+  const response = await fetchImpl(apiUrl, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${apiKey}`,
@@ -80,13 +105,13 @@ export async function requestHistoriaAI(prompt, {
 
   if (!response.ok) {
     const userMessage = response.status === 401 || response.status === 403
-      ? 'La clave de OpenAI no es válida o no tiene acceso. Revisa OPENAI_API_KEY.'
+      ? 'La clave de la API de IA no es válida o no tiene acceso. Revisa BOTHOSTING_AI_API_KEY.'
       : response.status === 429
         ? 'La IA está ocupada o se alcanzó el límite de uso. Inténtalo más tarde.'
         : 'No pude obtener una respuesta de la IA ahora. Inténtalo de nuevo más tarde.';
     throw new ChatGptRequestError(
       'API_ERROR',
-      `OpenAI returned HTTP ${response.status}`,
+      `AI provider returned HTTP ${response.status}`,
       userMessage,
       response.status
     );
@@ -141,6 +166,7 @@ export async function answerAsHistoria(prompt, {
   allowedCommands = [],
   executeCommand,
   apiKey,
+  baseUrl,
   model,
   fetchImpl = fetch
 } = {}) {
@@ -151,7 +177,7 @@ export async function answerAsHistoria(prompt, {
   const tools = allowedCommands.length ? [createBotCommandTool(allowedCommands)] : undefined;
   let response;
   try {
-    response = await requestHistoriaAI(prompt, { apiKey, model, fetchImpl, tools });
+    response = await requestHistoriaAI(prompt, { apiKey, baseUrl, model, fetchImpl, tools });
   } catch (error) {
     if (error instanceof ChatGptRequestError) {
       console.error('[CHATGPT]', error.code, error.status || '');
