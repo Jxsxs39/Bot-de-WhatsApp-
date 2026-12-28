@@ -1,9 +1,58 @@
 import {styleBotReply} from '../bot-style.js';
 import {SHOP_ITEMS} from './economy.js';
-import {ownerPriority} from './admin.js';
+import {adminNames,ownerPriority} from './admin.js';
 // Cada objeto contiene el nombre del comando y la función que ejecuta.
 const historiaImageUrl = 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQuJNQnSpOsMvWoDllNutNEUIvxnfcTcKNn2oCi76KyjQ&s=10';
 const IMAGE_SEARCH_LIMIT=3;
+
+export const interactiveMenuCategories = [
+ {id:'general',title:'General',commands:['ping','p','id','historia','dato','perfil','stats','tt']},
+ {id:'tools',title:'IA y herramientas',commands:['calc','chatgpt','pin','pinterest','img']},
+ {id:'economy',title:'Economía',commands:['work','daily','tienda','comprar','inventario','equipar']},
+ {id:'stickers',title:'Stickers',commands:['s1','s2']},
+ {id:'community',title:'Comunidad y pagos',commands:['tag','pagomovil']}
+];
+
+export const interactiveMenuPrompts = {
+ tt:'Envíame el enlace de TikTok que quieres consultar.',
+ calc:'Escribe la operación que quieres calcular.',
+ chatgpt:'Escribe tu pregunta para Historia.',
+ pin:'Escribe el tema para buscar fotos.',
+ pinterest:'Escribe el tema para buscar fotos.',
+ img:'Describe la imagen que quieres generar.',
+ comprar:'Escribe el ID del título que quieres comprar.',
+ equipar:'Escribe el ID del título que quieres equipar, o “ninguno”.',
+ tag:'Escribe el aviso que quieres enviar al grupo.',
+ pagomovil:'Escribe el nombre de la persona y el monto, por ejemplo: Ana Pérez 125,50.',
+ s1:'Ahora envía o responde con una foto o video para crear un sticker con audio.',
+ s2:'Ahora envía o responde con una foto o video para crear un sticker.'
+};
+
+export const menuCommandDescriptions = {
+ ping:'Ver estado y latencia',
+ p:'Ver estado del bot',
+ id:'Ver tu identidad',
+ historia:'Leer una historia',
+ dato:'Recibir un dato curioso',
+ perfil:'Ver tu perfil',
+ stats:'Ver tus estadísticas',
+ tt:'Consultar un enlace de TikTok',
+ calc:'Calcular una operación',
+ chatgpt:'Preguntarle algo a Historia',
+ pin:'Buscar fotos',
+ pinterest:'Buscar fotos',
+ img:'Generar una imagen',
+ work:'Reclamar recompensa de trabajo',
+ daily:'Reclamar recompensa diaria',
+ tienda:'Ver la tienda',
+ comprar:'Comprar un título',
+ inventario:'Ver tus títulos',
+ equipar:'Equipar un título',
+ s1:'Crear sticker con audio',
+ s2:'Crear sticker sin audio',
+ tag:'Enviar aviso a los integrantes del grupo',
+ pagomovil:'Publicar un aviso de pago móvil'
+};
 
 function evaluateExpression(expression) {
  const input=expression.trim();
@@ -252,14 +301,24 @@ export default [
  }})),
  // Menú dinámico: se actualiza al registrar otro comando.
  {name:'menu', async run(ctx) {
-  const {replyWithImage,commands}=ctx;
-  const sections=[['General',['ping','p','menu','id','historia','dato','perfil','stats','calc','chatgpt','pin','img','tag','pagomovil']],['Economía',['work','daily','tienda','comprar','inventario','equipar']],['Stickers',['sticker','s','stiker']]];
-  const known=new Set(sections.flatMap(([,names])=>names));
-  sections.push(['Otros',[...commands.keys()].filter(n=>!known.has(n))]);
-  const blocks=sections.map(([title,names])=>[title,names.filter(n=>commands.has(n))]);
-  const banner='╭━━━･ﾟ✧ 👑 ✧ﾟ･━━━╮\n   *HISTORIA REISS*\n  _Tu guía por el reino_\n╰━━━━━━━━━━━━━━━━╯';
-  const menu=blocks.filter(([,names])=>names.length).map(([title,names])=>'*'+title+'*\n'+names.map(n=>'• .'+n).join('\n')).join('\n\n');
-  await replyWithImage(historiaImageUrl,banner+'\n\n📜 *Menú principal*\n\n'+menu);
+  const sections=interactiveMenuCategories
+   .map(category=>({
+    id:category.id,
+    title:category.title,
+    commands:category.commands.filter(name=>ctx.commands.has(name)&&!adminNames.has(name))
+   }))
+   .filter(section=>section.commands.length);
+  await ctx.replyWithList({
+   title:'Historia Reiss',
+   text:'Elige una categoría para ver sus comandos.',
+   footer:'Toca una opción para continuar',
+   buttonText:'Ver categorías',
+   sections:[{title:'Menú',rows:sections.map(section=>({
+    title:section.title,
+    rowId:'menu:category:'+section.id,
+    description:`${section.commands.length} opciones`
+   }))}]
+  });
  }},
  // Texto narrativo editable sin tocar el motor del bot.
  {name:'historia', async run({replyWithImage}) { await replyWithImage(historiaImageUrl,'📖 *Historia Reiss*\n\nEn un pequeño pueblo oculto entre montañas, existía un reloj que no marcaba horas, sino recuerdos olvidados...'); }},

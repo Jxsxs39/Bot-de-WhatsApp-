@@ -6,8 +6,32 @@ import { normalizeMessageContent } from '@rexxhayanasi/elaina-baileys';
 import { styleBotReply } from './bot-style.js';
 import { sendAudioSticker } from './audio-sticker.js';
 import { answerAsHistoria, isHistoriaAddressed } from './commands/chatgpt.js';
+import {
+  interactiveMenuCategories,
+  interactiveMenuPrompts,
+  menuCommandDescriptions
+} from './commands/general.js';
 
 const aiRestrictedCommands = new Set(['chatgpt', 'tag', 'pagomovil']);
+const interactiveMenuCommandNames = new Set(interactiveMenuCategories.flatMap(category => category.commands));
+const MENU_INPUT_TIMEOUT_MS = 90_000;
+const pendingMenuInputs = new Map();
+
+function clearPendingMenuInput(key) {
+  const pending = pendingMenuInputs.get(key);
+  if (pending?.timer) clearTimeout(pending.timer);
+  pendingMenuInputs.delete(key);
+}
+
+function requestMenuInput(key, command) {
+  clearPendingMenuInput(key);
+  const pending = { command };
+  pending.timer = setTimeout(() => {
+    if (pendingMenuInputs.get(key) === pending) pendingMenuInputs.delete(key);
+  }, MENU_INPUT_TIMEOUT_MS);
+  pending.timer.unref?.();
+  pendingMenuInputs.set(key, pending);
+}
 
 function normalizeJid(jid) {
   return typeof jid === 'string' ? jid.replace(/:\d+@/, '@') : undefined;
@@ -32,6 +56,9 @@ export function parseMessage(msg, selfJids = []) {
     content?.videoMessage?.caption ||
     ''
   ).trim();
+  const selectedRowId = content?.listResponseMessage?.singleSelectReply?.selectedRowId;
+  const categorySelection = /^menu:category:([a-z0-9-]+)$/.exec(selectedRowId || '');
+  const commandSelection = /^menu:command:([a-z0-9-]+)$/.exec(selectedRowId || '');
   // El prefijo . distingue comandos del texto normal.
   const match = /^\.\s*(\S+)(?:\s+(.*))?$/s.exec(text) || /^\+\s*(eval|e|execute)(?:\s+(.*))?$/is.exec(text);
   let userId = normalizeJid(raw);
@@ -43,7 +70,18 @@ export function parseMessage(msg, selfJids = []) {
     if (!authorId || (isGroup && !match)) return null;
     userId = [...selfIds].find(id=>/^\d+@s\.whatsapp\.net$/.test(id)) || authorId;
   }
-  return { chatId, userId, text, senderIds: key.fromMe ? selfJids.map(normalizeJid).filter(Boolean) : candidates, ...(key.fromMe && !isGroup && chatId!==userId ? {selfChat:true}:{}), command: match?.[1].toLowerCase(), code: match?.[2], args: match?.[2]?.split(/\s+/) || [] };
+  return {
+    chatId,
+    userId,
+    text,
+    senderIds: key.fromMe ? selfJids.map(normalizeJid).filter(Boolean) : candidates,
+    ...(key.fromMe && !isGroup && chatId!==userId ? {selfChat:true}:{}),
+    command: match?.[1].toLowerCase(),
+    code: match?.[2],
+    args: match?.[2]?.split(/\s+/) || [],
+    menuCategory: categorySelection?.[1],
+    menuCommand: commandSelection?.[1]
+  };
 }
 // Inyectar socket y base permite probar sin conectarse a WhatsApp.
 export function createCommandHandler(sock, db, reloadSocket, subbots, answerAI = answerAsHistoria) {
@@ -68,6 +106,13 @@ export function createCommandHandler(sock, db, reloadSocket, subbots, answerAI =
       console.log('[RESPUESTA] Imagen enviada al chat');
       return result;
     };
+    const replyWithList = async ({text,title,buttonText,footer,sections}) => {
+      const result = await sock.sendMessage(ctx.chatId, {
+        text, title, buttonText, footer, sections
+      }, { quoted: msg });
+      console.log('[RESPUESTA] Lista interactiva enviada al chat');
+      return result;
+    };
     const replyWithSticker = async (sticker, isAnimated = false) => {
       const result = await sock.sendMessage(ctx.chatId, { sticker, isAnimated }, { quoted: msg });
       console.log('[RESPUESTA] Sticker enviado al chat');
@@ -86,6 +131,54 @@ export function createCommandHandler(sock, db, reloadSocket, subbots, answerAI =
       }
       // Cuenta mensajes normales también; solo los comandos reciben respuesta.
       await db.registerMessage(ctx.userId);
+      const pendingKey = `${ctx.chatId}:${ctx.userId}`;
+      if (ctx.menuCategory) {
+        clearPendingMenuInput(pendingKey);
+        const category = interactiveMenuCategories.find(item => item.id === ctx.menuCategory);
+        if (!category) return await reply('Esa categoría ya no está disponible. Escribe .menu para ver las opciones.');
+        const rows = category.commands
+          .filter(name => commands.has(name) && !adminNames.has(name))
+          .map(name => ({
+            title:'.'+name,
+            rowId:'menu:command:'+name,
+            description:menuCommandDescriptions[name] || 'Ejecutar comando'
+          }));
+        return await replyWithList({
+          title:category.title,
+          text:'Elige el comando que quieres usar.',
+          footer:'Los comandos administrativos no aparecen aquí',
+          buttonText:'Ver comandos',
+          sections:[{title:category.title,rows}]
+        });
+      }
+      if (ctx.menuCommand) {
+        clearPendingMenuInput(pendingKey);
+        if (!interactiveMenuCommandNames.has(ctx.menuCommand) ||
+            !commands.has(ctx.menuCommand) ||
+            adminNames.has(ctx.menuCommand)) {
+          return await reply('Ese comando no está disponible en el menú.');
+        }
+        ctx.command = ctx.menuCommand;
+        ctx.args = [];
+        ctx.selectedFromMenu = true;
+      } else if (ctx.command) {
+        clearPendingMenuInput(pendingKey);
+      } else if (!msg.key?.fromMe) {
+        const pending = pendingMenuInputs.get(pendingKey);
+        if (pending && interactiveMenuPrompts[pending.command]) {
+          if (!ctx.text && !['s1','s2'].includes(pending.command)) {
+            return await reply(interactiveMenuPrompts[pending.command]);
+          }
+          clearPendingMenuInput(pendingKey);
+          ctx.command = pending.command;
+          ctx.args = ctx.text ? ctx.text.split(/\s+/) : [];
+          ctx.code = ctx.text;
+        }
+      }
+      if (ctx.selectedFromMenu && interactiveMenuPrompts[ctx.command]) {
+        requestMenuInput(pendingKey, ctx.command);
+        return await reply(interactiveMenuPrompts[ctx.command]);
+      }
       if (!ctx.command) {
         const handledStickerAudio = await handlePendingAudioSticker({
           ...ctx, db, reply, replyWithAudioSticker, sock, rawMessage: msg
@@ -105,7 +198,7 @@ export function createCommandHandler(sock, db, reloadSocket, subbots, answerAI =
               const args = argumentsText.trim() ? argumentsText.trim().split(/\s+/) : [];
               await command.run({
                 ...ctx, command: name, args, db, reply, replyWithImage, replyWithSticker,
-                replyWithAudioSticker, commands, sock, rawMessage: msg, subbots
+                replyWithList, replyWithAudioSticker, commands, sock, rawMessage: msg, subbots
               });
               audit('comando completado: ' + name);
             }
@@ -122,7 +215,7 @@ export function createCommandHandler(sock, db, reloadSocket, subbots, answerAI =
       if (!cmd) return await reply('❌ Comando no encontrado. Escribe .menu.');
       stage='ejecución o envío';
       await cmd.run({
-        ...ctx, db, reply, replyWithImage, replyWithSticker, replyWithAudioSticker,
+        ...ctx, db, reply, replyWithImage, replyWithList, replyWithSticker, replyWithAudioSticker,
         commands, sock, rawMessage: msg, subbots
       });
       audit('comando completado: '+ctx.command);
