@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import chatgptCommands, {requestHistoriaAI} from '../commands/chatgpt.js';
+import chatgptCommands, {answerAsHistoria, requestHistoriaAI} from '../commands/chatgpt.js';
 
 test('.chatgpt consulta la API con la personalidad de Historia', async()=>{
  let request;
@@ -36,4 +36,28 @@ test('.chatgpt pide una pregunta si no se proporciona texto', async()=>{
   reply:async text=>{response=text;}
  });
  assert.match(response,/Escribe tu pregunta/);
+});
+
+test('Historia puede invocar una función permitida mediante tools',async()=>{
+ let request, executed;
+ const result=await answerAsHistoria('Historia, muéstrame mis estadísticas',{
+  allowedCommands:['stats'],
+  executeCommand:async(command,args)=>{executed={command,args};},
+  apiKey:'test-api-key',
+  fetchImpl:async(url,options)=>{
+   request={url,options};
+   return {ok:true,status:200,json:async()=>({choices:[{message:{
+    tool_calls:[{id:'call-1',type:'function',function:{
+     name:'run_bot_command',
+     arguments:JSON.stringify({command:'stats',arguments:''})
+    }}]
+   }}]})};
+  }
+ });
+ assert.equal(result,null);
+ assert.deepEqual(executed,{command:'stats',args:''});
+ const body=JSON.parse(request.options.body);
+ assert.deepEqual(body.tools[0].function.parameters.properties.command.enum,['stats']);
+ assert.equal(body.parallel_tool_calls,false);
+ assert.match(body.messages[0].content,/\.stats/);
 });
