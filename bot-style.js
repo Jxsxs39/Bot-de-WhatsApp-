@@ -1,38 +1,8 @@
-const commandEmojis = {
-  id: '🪞',
-  ping: '🏓',
-  tt: '🎬',
-  pin: '📌',
-  pinterest: '📌',
-  menu: '📜',
-  historia: '🌼',
-  dato: '🏛️',
-  perfil: '👤',
-  stats: '📊',
-  work: '💰',
-  daily: '🌞',
-  s1: '🎞️',
-  s2: '🖼️',
-  admin: '👑',
-  code: '🔑',
-  getcode: '💻',
-  setcode: '🛠️',
-  savefile: '💾',
-  test: '🧪',
-  update: '🚀',
-  restart: '🔄',
-  reload: '♻️',
-  setowner: '🔐',
-  delowner: '🔐',
-  owners: '👑',
-  rollback: '↩️'
-};
-
 const plainTextCommands = new Set(['getcode', 'logs']);
 
 export function styleBotReply(text, command) {
   if (typeof text !== 'string' || plainTextCommands.has(command)) return text;
 
-  const emoji = commandEmojis[command] || '✨';
-  return `╭─･ﾟ✧ 👑 *Historia Reiss* ${emoji} ✧ﾟ･─╮\n\n${text}`;
+  const body = text.split('\n').map(line => `            ${line}`).join('\n');
+  return `╔═══ ⋆｡ﾟ☁︎｡⋆｡ ﾟ☾ ﾟ｡⋆ 👑 ⋆｡ﾟ☁︎｡⋆｡ ﾟ☾ ﾟ｡⋆ ═══╗\n\n               *Historia Reiss*\n${body}\n\n╚═══ ⋆｡ﾟ☁︎｡⋆｡ ﾟ☾ ﾟ｡⋆ ✨ ⋆｡ﾟ☁︎｡⋆｡ ﾟ☾ ﾟ｡⋆ ═══╝`;
 }
