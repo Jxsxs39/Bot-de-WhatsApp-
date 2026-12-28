@@ -22,10 +22,36 @@ test('.chatgpt consulta la API con la personalidad de Historia', async()=>{
  assert.match(body.messages[0].content,/Historia Reiss/);
 });
 
+test('usa la URL base y el modelo configurados por Bot Hosting',async()=>{
+ let request;
+ await requestHistoriaAI('Hola',{
+  apiKey:'test-api-key',
+  baseUrl:'https://bot-hosting.net/api/ai/v1',
+  model:'gpt-6-luna',
+  fetchImpl:async(url,options)=>{
+   request={url,options};
+   return {ok:true,status:200,json:async()=>({choices:[{message:{content:'Hola.'}}]})};
+  }
+ });
+ assert.equal(request.url,'https://bot-hosting.net/api/ai/v1/chat/completions');
+ assert.equal(JSON.parse(request.options.body).model,'gpt-6-luna');
+});
+
 test('.chatgpt reporta cuando falta la clave de API', async()=>{
  await assert.rejects(
   requestHistoriaAI('Hola',{apiKey:'',fetchImpl:async()=>assert.fail('No debe llamar a la API')}),
-  error=>error.code==='NO_API_KEY' && /OPENAI_API_KEY/.test(error.userMessage)
+  error=>error.code==='NO_API_KEY' && /BOTHOSTING_AI_API_KEY/.test(error.userMessage)
+ );
+});
+
+test('rechaza una URL base insegura antes de enviar la clave',async()=>{
+ await assert.rejects(
+  requestHistoriaAI('Hola',{
+   apiKey:'test-api-key',
+   baseUrl:'http://bot-hosting.net/api/ai/v1',
+   fetchImpl:async()=>assert.fail('No debe llamar a una URL HTTP')
+  }),
+  error=>error.code==='INVALID_API_BASE_URL'
  );
 });
 
