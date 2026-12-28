@@ -13,6 +13,8 @@ export default class Database {
     if (this.filePath !== ':memory:') await mkdir(path.dirname(this.filePath), {recursive:true,mode:0o700});
     this.db=await open({filename:this.filePath,driver:sqlite3.Database});
     await this.db.exec(`PRAGMA busy_timeout=5000;
+      PRAGMA synchronous=NORMAL;
+      PRAGMA temp_store=MEMORY;
       CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY, messages INTEGER NOT NULL DEFAULT 0,
       coins INTEGER NOT NULL DEFAULT 0, xp INTEGER NOT NULL DEFAULT 0,
@@ -21,11 +23,13 @@ export default class Database {
       user_id TEXT NOT NULL, item_id TEXT NOT NULL, purchased_at INTEGER NOT NULL,
       PRIMARY KEY(user_id,item_id));
       CREATE TABLE IF NOT EXISTS reward_schema (id INTEGER PRIMARY KEY);`);
+    if (this.filePath !== ':memory:') await this.db.get('PRAGMA journal_mode=WAL');
     // Migración: conserva los perfiles existentes y agrega columnas nuevas.
     const columns=await this.db.all('PRAGMA table_info(users)');
     for (const name of ['last_work','last_daily','equipped_title']) {
       if (!columns.some(c=>c.name===name)) await this.db.exec('ALTER TABLE users ADD COLUMN '+name+(name.startsWith('last_')?' INTEGER':' TEXT'));
     }
+    await this.db.exec('PRAGMA optimize');
     return this;
   }
   // INSERT OR IGNORE conserva monedas y experiencia de perfiles existentes.
