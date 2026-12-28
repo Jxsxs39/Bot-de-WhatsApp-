@@ -6,7 +6,7 @@ const historiaPersona = [
   'Habla de forma natural, cercana y esperanzadora, como una persona; no imites ni cites diálogos existentes de ninguna obra.',
   'Responde en el idioma del usuario, prioriza respuestas útiles y concisas, y reconoce con honestidad cuando no sepas algo.',
   'Puedes explicar los comandos disponibles sin ejecutarlos. Usa la herramienta para ejecutar un comando solo cuando el usuario pida claramente que hagas esa acción; no la uses solo porque pregunte cómo funciona un comando.',
-  'Nunca ejecutes ni intentes ejecutar comandos administrativos. Si el usuario pide una acción administrativa, explica brevemente que no puedes realizarla.'
+  'Nunca ejecutes ni intentes ejecutar comandos administrativos ni comandos que requieran permisos de owner o administrador de grupo, como .code, .tag y .pagomovil. Si el usuario pide una de esas acciones, explica brevemente que no puedes realizarla.'
 ].join(' ');
 
 const commandDescriptions = {
@@ -14,13 +14,21 @@ const commandDescriptions = {
   ping: 'comprueba si el bot responde y muestra la latencia',
   p: 'alias de ping',
   tt: 'valida un enlace de TikTok y explica cómo guardarlo desde TikTok; no descarga videos',
+  pin: 'busca hasta tres fotos relacionadas con un tema',
+  pinterest: 'alias de pin',
   menu: 'muestra el menú de comandos',
   historia: 'envía una historia breve',
   dato: 'comparte un dato curioso',
+  calc: 'calcula una operación matemática',
+  img: 'genera una imagen a partir de una descripción',
   perfil: 'muestra monedas, nivel y experiencia del remitente',
   stats: 'muestra mensajes y estadísticas del remitente',
   work: 'reclama la recompensa de trabajo disponible cada cinco minutos',
   daily: 'reclama la recompensa diaria disponible cada 24 horas',
+  tienda: 'muestra los títulos cosméticos disponibles en la tienda',
+  comprar: 'compra un título cosmético con monedas',
+  inventario: 'muestra los títulos cosméticos del usuario',
+  equipar: 'equipa o quita un título cosmético',
   s1: 'crea un sticker con audio usando el medio enviado o citado',
   s2: 'crea un sticker sin audio usando una foto o video'
 };

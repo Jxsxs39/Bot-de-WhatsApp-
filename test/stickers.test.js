@@ -15,6 +15,7 @@ import {
   StickerMediaError
 } from '../sticker-media.js';
 import { sendAudioSticker } from '../audio-sticker.js';
+import { withGenerationNotice } from '../commands/stickers.js';
 
 test('sticker source can be direct media or a quoted photo/video', () => {
   const direct = {
@@ -91,12 +92,75 @@ test('sticker commands explain how to attach media when none is provided', async
   }
 });
 
+test('.s1 muestra el progreso y borra el aviso al terminar o fallar', async () => {
+  const events = [];
+  const ctx = {
+    chatId: '123@s.whatsapp.net',
+    reply: async text => {
+      events.push(['reply', text]);
+      return { key: { remoteJid: '123@s.whatsapp.net', id: 'progress' } };
+    },
+    sock: {
+      sendMessage: async (chatId, content) => {
+        events.push(['delete', chatId, content.delete.id]);
+      }
+    }
+  };
+
+  await withGenerationNotice(ctx, async () => events.push(['generate']));
+  assert.deepEqual(events.map(event => event[0]), ['reply', 'generate', 'delete']);
+  assert.match(events[0][1], /se está generando/);
+
+  events.length = 0;
+  await assert.rejects(withGenerationNotice(ctx, async () => {
+    throw new Error('conversion failed');
+  }), /conversion failed/);
+  assert.deepEqual(events.map(event => event[0]), ['reply', 'delete']);
+});
+
+test('limita conversiones simultáneas de stickers para proteger recursos', async () => {
+  let releaseFirst;
+  let firstStarted = false;
+  const replies = [];
+  const ctx = {
+    reply: async text => {
+      replies.push(text);
+      return undefined;
+    }
+  };
+  const first = withGenerationNotice(ctx, async () => {
+    firstStarted = true;
+    await new Promise(resolve => { releaseFirst = resolve; });
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(firstStarted, true);
+
+  let secondStarted = false;
+  await withGenerationNotice(ctx, async () => { secondStarted = true; });
+  assert.equal(secondStarted, false);
+  assert.match(replies[1], /ahorrar recursos/);
+
+  releaseFirst();
+  await first;
+  await withGenerationNotice(ctx, async () => { secondStarted = true; });
+  assert.equal(secondStarted, true);
+});
+
 test('video conversion retries with a shorter clip after timing out', async () => {
   const stickerDurations = [];
   let audioDuration;
   const processRunner = async (_program, args) => {
-    if (args.includes('format=duration')) return { stdout: '30', stderr: '' };
-    if (args.includes('stream=codec_type')) return { stdout: 'audio', stderr: '' };
+    if (args.includes('format=duration:format=format_name:stream=codec_name,sample_rate,channels')) {
+      return { stdout: JSON.stringify({
+        format: { duration: audioDuration, format_name: 'ogg' },
+        streams: [{ codec_name: 'opus', sample_rate: '48000', channels: 1 }]
+      }), stderr: '' };
+    }
+    if (args.includes('format=duration:stream=codec_type')) return {
+      stdout: JSON.stringify({ format: { duration: '30' }, streams: [{ codec_type: 'audio' }] }),
+      stderr: ''
+    };
+    if (args.includes('null')) return { stdout: '', stderr: '' };
     if (args.includes('-c:v')) {
       const duration = Number(args[args.indexOf('-t') + 1]);
       stickerDurations.push(duration);
@@ -106,7 +170,9 @@ test('video conversion retries with a shorter clip after timing out', async () =
     }
     if (args.includes('-c:a')) {
       audioDuration = Number(args[args.indexOf('-t') + 1]);
-      await writeFile(args[args.length - 1], Buffer.from('fake-audio'));
+      assert.ok(args.includes('aresample=async=1:first_pts=0,asetpts=N/SR/TB'));
+      assert.ok(args.includes('make_zero'));
+      await writeFile(args[args.length - 1], Buffer.from('OggS-fake-audio'));
       return { stdout: '', stderr: '' };
     }
     assert.fail(`Unexpected process args: ${args.join(' ')}`);
@@ -116,7 +182,47 @@ test('video conversion retries with a shorter clip after timing out', async () =
   assert.deepEqual(stickerDurations, [25, 10]);
   assert.equal(audioDuration, 10);
   assert.equal(result.duration, 10);
-  assert.equal(result.audio.toString(), 'fake-audio');
+  assert.equal(result.audio.toString(), 'OggS-fake-audio');
+});
+
+test('.s1 estimates a shorter duration instead of retrying every quality', async () => {
+  const encoded = [];
+  let audioDuration;
+  const processRunner = async (_program, args) => {
+    if (args.includes('format=duration:format=format_name:stream=codec_name,sample_rate,channels')) {
+      return { stdout: JSON.stringify({
+        format: { duration: audioDuration, format_name: 'ogg' },
+        streams: [{ codec_name: 'opus', sample_rate: '48000', channels: 1 }]
+      }), stderr: '' };
+    }
+    if (args.includes('format=duration:stream=codec_type')) return {
+      stdout: JSON.stringify({ format: { duration: '25' }, streams: [{ codec_type: 'audio' }] }),
+      stderr: ''
+    };
+    if (args.includes('null')) return { stdout: '', stderr: '' };
+    if (args.includes('-c:v')) {
+      const duration = Number(args[args.indexOf('-t') + 1]);
+      encoded.push({
+        duration,
+        quality: args[args.indexOf('-quality') + 1],
+        compression: args[args.indexOf('-compression_level') + 1]
+      });
+      await writeFile(args[args.length - 1], Buffer.alloc(duration === 25 ? 1_000_000 : 450_000));
+      return { stdout: '', stderr: '' };
+    }
+    if (args.includes('-c:a')) {
+      audioDuration = Number(args[args.indexOf('-t') + 1]);
+      await writeFile(args[args.length - 1], Buffer.from('OggS-fake-audio'));
+      return { stdout: '', stderr: '' };
+    }
+    assert.fail(`Unexpected process args: ${args.join(' ')}`);
+  };
+  const result = await createStickerMedia(Buffer.from('0000ftypisom'), 'video', true, processRunner);
+  assert.deepEqual(encoded.map(({ duration }) => duration), [25, 11]);
+  assert.ok(encoded.every(({ quality }) => quality === '40'));
+  assert.ok(encoded.every(({ compression }) => compression === '2'));
+  assert.equal(result.duration, 11);
+  assert.equal(audioDuration, 11);
 });
 
 test('audio sticker conversion caps audio at 25 seconds', async () => {
@@ -124,10 +230,15 @@ test('audio sticker conversion caps audio at 25 seconds', async () => {
     Buffer.from('audio input'),
     'audio/mpeg',
     async (program, args) => {
-      if (args.includes('-show_entries')) return { stdout: '27.5', stderr: '' };
+      if (args.includes('-show_entries')) return { stdout: JSON.stringify({
+        format: { duration: '27.5', format_name: 'ogg' },
+        streams: [{ codec_name: 'opus', sample_rate: '48000', channels: 1 }]
+      }), stderr: '' };
+      if (args.includes('null')) return { stdout: '', stderr: '' };
       if (program.toLowerCase().includes('ffmpeg')) {
         assert.ok(args.includes('-t'));
         assert.ok(args.includes('25'));
+        assert.ok(args.includes('aresample=async=1:first_pts=0,asetpts=N/SR/TB'));
         await writeFile(args[args.length - 1], Buffer.from('OggS-audio'));
         return { stdout: '', stderr: '' };
       }
@@ -198,6 +309,7 @@ test('long videos are trimmed to sticker length and produce WebP and audio outpu
     const sentMediaTypes = [];
     let relayedPayload;
     await sendAudioSticker({
+      user: { id: '456@s.whatsapp.net' },
       waUploadToServer: async (_filePath, { mediaType }) => {
         sentMediaTypes.push(mediaType);
         return { mediaUrl: 'https://example.invalid/media', directPath: '/media/audio-sticker' };
@@ -206,8 +318,13 @@ test('long videos are trimmed to sticker length and produce WebP and audio outpu
         assert.equal(chatId, '123@s.whatsapp.net');
         relayedPayload = payload;
       }
-    }, '123@s.whatsapp.net', videoSticker.sticker, true, videoSticker.audio, videoSticker.duration);
+    }, '123@s.whatsapp.net', videoSticker.sticker, true, videoSticker.audio, videoSticker.duration, {
+      key: { remoteJid: '123@s.whatsapp.net', id: 'source-1' },
+      message: { conversation: '.s1' }
+    });
     assert.deepEqual(sentMediaTypes.sort(), ['audio', 'sticker']);
+    assert.equal(relayedPayload.stickerMessage.contextInfo.stanzaId, 'source-1');
+    assert.equal(relayedPayload.stickerMessage.contextInfo.quotedMessage.conversation, '.s1');
     assert.ok(proto.Message.encode(relayedPayload).finish().length > 0);
   } finally {
     await rm(directory, { recursive: true, force: true });

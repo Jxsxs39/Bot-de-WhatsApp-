@@ -115,41 +115,42 @@ export async function downloadStickerMedia(source, sock) {
   return Buffer.concat(chunks, total);
 }
 
-export async function convertAudioStickerAudio(buffer, mimeType = '', processRunner = run) {
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-    throw new StickerMediaError('EMPTY_MEDIA', 'Downloaded audio was empty', 'No pude descargar ese audio.');
-  }
-  if (buffer.length > MAX_MEDIA_BYTES) {
-    throw new StickerMediaError('MEDIA_TOO_LARGE', 'Audio exceeded the processing limit', 'El audio supera el límite de 16 MB.');
-  }
-
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'whatsapp-audio-sticker-'));
-  const normalizedMime = mimeType.toLowerCase();
-  const extension = /ogg|opus/.test(normalizedMime) ? '.ogg'
-    : /wav/.test(normalizedMime) ? '.wav'
-      : /mp4|m4a|aac/.test(normalizedMime) ? '.m4a' : '.mp3';
-  const inputPath = path.join(directory, `input${extension}`);
-  const outputPath = path.join(directory, 'audio.ogg');
+async function encodeOggOpus(inputPath, outputPath, maxDuration, processRunner) {
   const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
   const ffprobe = process.env.FFPROBE_PATH || 'ffprobe';
-
   try {
-    await writeFile(inputPath, buffer);
     await processRunner(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-y',
-      '-i', inputPath, '-vn', '-map', '0:a:0', '-t', '25',
+      '-fflags', '+genpts', '-i', inputPath, '-vn', '-map', '0:a:0', '-t', String(maxDuration),
+      '-map_metadata', '-1', '-af', 'aresample=async=1:first_pts=0,asetpts=N/SR/TB',
+      '-avoid_negative_ts', 'make_zero',
       '-c:a', 'libopus', '-b:a', '48k', '-ac', '1', '-ar', '48000', '-f', 'ogg', outputPath
+    ]);
+    await processRunner(ffmpeg, [
+      '-hide_banner', '-loglevel', 'error', '-i', outputPath, '-map', '0:a:0', '-f', 'null', '-'
     ]);
     const audio = await readFile(outputPath);
     const probe = await processRunner(ffprobe, [
-      '-v', 'error', '-show_entries', 'format=duration',
-      '-of', 'default=noprint_wrappers=1:nokey=1', outputPath
+      '-v', 'error', '-show_entries', 'format=duration:format=format_name:stream=codec_name,sample_rate,channels',
+      '-of', 'json', outputPath
     ]);
-    const duration = Number(probe.stdout.trim());
-    if (!Number.isFinite(duration) || duration <= 0) {
-      throw new StickerMediaError('INVALID_AUDIO', 'Converted audio has no measurable duration', 'No pude leer la duración del audio.');
+    let metadata;
+    try {
+      metadata = JSON.parse(probe.stdout);
+    } catch {
+      throw new StickerMediaError('INVALID_AUDIO', 'Converted audio metadata is invalid', 'No pude validar el audio convertido.');
     }
-    return { audio, duration: Math.min(duration, 25) };
+    const duration = Number(metadata.format?.duration);
+    const audioStream = metadata.streams?.find(stream => stream.codec_name === 'opus');
+    if (
+      !Number.isFinite(duration) || duration <= 0 ||
+      !String(metadata.format?.format_name || '').split(',').includes('ogg') ||
+      !audioStream || Number(audioStream.sample_rate) !== 48000 || Number(audioStream.channels) !== 1 ||
+      audio.toString('ascii', 0, 4) !== 'OggS'
+    ) {
+      throw new StickerMediaError('INVALID_AUDIO', 'Converted audio is not valid mono Opus in Ogg', 'El audio del video está dañado o no es compatible. Prueba con otro video.');
+    }
+    return { audio, duration: Math.min(duration, maxDuration) };
   } catch (error) {
     if (error instanceof StickerMediaError) throw error;
     throw new StickerMediaError(
@@ -157,6 +158,31 @@ export async function convertAudioStickerAudio(buffer, mimeType = '', processRun
       error.message,
       'No pude convertir el audio. Prueba con un archivo de audio compatible.'
     );
+  }
+}
+
+export async function convertAudioStickerAudio(buffer, mimeType = '', processRunner = run, maxDuration = 25) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new StickerMediaError('EMPTY_MEDIA', 'Downloaded audio was empty', 'No pude descargar ese audio.');
+  }
+  if (buffer.length > MAX_MEDIA_BYTES) {
+    throw new StickerMediaError('MEDIA_TOO_LARGE', 'Audio exceeded the processing limit', 'El audio supera el límite de 16 MB.');
+  }
+  if (!Number.isFinite(maxDuration) || maxDuration <= 0) {
+    throw new StickerMediaError('INVALID_DURATION', 'Audio duration limit is invalid');
+  }
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'whatsapp-audio-sticker-'));
+  const normalizedMime = mimeType.toLowerCase();
+  const extension = /ogg|opus/.test(normalizedMime) ? '.ogg'
+    : /wav/.test(normalizedMime) ? '.wav'
+      : /video\//.test(normalizedMime) ? '.mp4'
+        : /mp4|m4a|aac/.test(normalizedMime) ? '.m4a' : '.mp3';
+  const inputPath = path.join(directory, `input${extension}`);
+  const outputPath = path.join(directory, 'audio.ogg');
+  try {
+    await writeFile(inputPath, buffer);
+    return await encodeOggOpus(inputPath, outputPath, Math.min(maxDuration, 25), processRunner);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -233,19 +259,26 @@ export async function createStickerMedia(buffer, type, includeAudio = false, pro
     let hasAudio = false;
     let inputDuration = null;
     if (type === 'video') {
-      const durationProbe = await processRunner(process.env.FFPROBE_PATH || 'ffprobe', [
-        '-v', 'error', '-show_entries', 'format=duration',
-        '-of', 'default=noprint_wrappers=1:nokey=1', inputPath
-      ]);
-      const measuredDuration = Number(durationProbe.stdout.trim());
-      if (Number.isFinite(measuredDuration) && measuredDuration > 0) inputDuration = measuredDuration;
-    }
-    if (type === 'video' && includeAudio) {
-      const probe = await processRunner(process.env.FFPROBE_PATH || 'ffprobe', [
-        '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_type',
-        '-of', 'csv=p=0', inputPath
-      ]);
-      hasAudio = Boolean(probe.stdout.trim());
+      const durationProbe = await processRunner(process.env.FFPROBE_PATH || 'ffprobe', includeAudio
+        ? ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', inputPath]
+        : [
+            '-v', 'error', '-show_entries', 'format=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1', inputPath
+          ]);
+      if (includeAudio) {
+        let metadata;
+        try {
+          metadata = JSON.parse(durationProbe.stdout);
+        } catch {
+          throw new StickerMediaError('INVALID_VIDEO', 'Video metadata is invalid', 'No pude leer la duración del video.');
+        }
+        const measuredDuration = Number(metadata.format?.duration);
+        if (Number.isFinite(measuredDuration) && measuredDuration > 0) inputDuration = measuredDuration;
+        hasAudio = metadata.streams?.some(stream => stream.codec_type === 'audio') || false;
+      } else {
+        const measuredDuration = Number(durationProbe.stdout.trim());
+        if (Number.isFinite(measuredDuration) && measuredDuration > 0) inputDuration = measuredDuration;
+      }
     }
 
     const scale = 'scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0,format=yuva420p';
@@ -259,7 +292,8 @@ export async function createStickerMedia(buffer, type, includeAudio = false, pro
     const durations = type === 'video'
       ? [...new Set(durationFallbacks.map(duration => inputDuration ? Math.min(duration, inputDuration) : duration))]
       : [null];
-    for (const [durationIndex, duration] of durations.entries()) {
+    for (let durationIndex = 0; durationIndex < durations.length; durationIndex++) {
+      const duration = durations[durationIndex];
       videoDuration = duration;
       let retryShorter = false;
       for (const quality of qualities) {
@@ -276,7 +310,7 @@ export async function createStickerMedia(buffer, type, includeAudio = false, pro
           '-c:v', type === 'video' ? 'libwebp_anim' : 'libwebp',
           '-pix_fmt', 'yuva420p',
           '-quality', quality,
-          '-compression_level', '4',
+          '-compression_level', type === 'video' ? '2' : '4',
           ...(type === 'video' ? ['-loop', '0', '-lossless', '0'] : ['-lossless', '0']),
           '-f', 'webp', stickerPath
         ];
@@ -291,6 +325,17 @@ export async function createStickerMedia(buffer, type, includeAudio = false, pro
         }
         stickerSize = (await stat(stickerPath)).size;
         if (stickerSize <= stickerLimit) break;
+        if (type === 'video' && quality === qualities[0] && duration > 1) {
+          const estimatedDuration = Math.max(
+            1,
+            Math.min(duration - 1, Math.floor(duration * stickerLimit / stickerSize * 0.9))
+          );
+          if (!durations.slice(durationIndex + 1).includes(estimatedDuration)) {
+            durations.splice(durationIndex + 1, 0, estimatedDuration);
+          }
+          retryShorter = true;
+          break;
+        }
       }
       if (stickerSize <= stickerLimit) break;
       if (retryShorter) continue;
@@ -306,16 +351,13 @@ export async function createStickerMedia(buffer, type, includeAudio = false, pro
     }
 
     let audio = null;
+    let audioDuration = null;
     if (hasAudio) {
-      await processRunner(ffmpeg, [
-        '-hide_banner', '-loglevel', 'error', '-y',
-        '-t', String(videoDuration), '-i', inputPath,
-        '-t', String(videoDuration), '-map', '0:a:0', '-vn',
-        '-c:a', 'libopus', '-b:a', '64k', '-ac', '1', '-ar', '48000', '-f', 'ogg', audioPath
-      ]);
-      audio = await readFile(audioPath);
+      const convertedAudio = await encodeOggOpus(inputPath, audioPath, videoDuration, processRunner);
+      audio = convertedAudio.audio;
+      audioDuration = convertedAudio.duration;
     }
-    return { sticker: await readFile(stickerPath), audio, duration: videoDuration };
+    return { sticker: await readFile(stickerPath), audio, duration: audioDuration || videoDuration };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

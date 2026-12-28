@@ -7,6 +7,8 @@ import { styleBotReply } from './bot-style.js';
 import { sendAudioSticker } from './audio-sticker.js';
 import { answerAsHistoria, isHistoriaAddressed } from './commands/chatgpt.js';
 
+const aiRestrictedCommands = new Set(['chatgpt', 'tag', 'pagomovil']);
+
 function normalizeJid(jid) {
   return typeof jid === 'string' ? jid.replace(/:\d+@/, '@') : undefined;
 }
@@ -22,7 +24,7 @@ export function parseMessage(msg, selfJids = []) {
   const candidates = (isGroup ? [key.participantAlt,key.participant] : [key.remoteJidAlt,chatId]).map(normalizeJid).filter(Boolean);
   const raw = candidates.find(id=>/^\d+@s\.whatsapp\.net$/.test(id)) || candidates[0];
   if (!raw || !/@(s\.whatsapp\.net|lid)$/.test(raw)) return null;
-  const content = normalizeMessageContent(msg.message);
+  const content = normalizeMessageContent(msg.message) || msg.message;
   const text = (
     content?.conversation ||
     content?.extendedTextMessage?.text ||
@@ -37,14 +39,14 @@ export function parseMessage(msg, selfJids = []) {
     const selfIds = new Set(selfJids.map(normalizeJid).filter(Boolean));
     const authorIds = isGroup ? [key.participantAlt, key.participant] : [key.remoteJidAlt, chatId];
     const authorId = authorIds.map(normalizeJid).find(id => selfIds.has(id));
-    // Only the linked account's own commands are handled; its replies cannot loop back.
-    if (!match || !authorId) return null;
+    // Own private-chat messages are safe to inspect; only prefixed commands get replies.
+    if (!authorId || (isGroup && !match)) return null;
     userId = [...selfIds].find(id=>/^\d+@s\.whatsapp\.net$/.test(id)) || authorId;
   }
   return { chatId, userId, text, senderIds: key.fromMe ? selfJids.map(normalizeJid).filter(Boolean) : candidates, ...(key.fromMe && !isGroup && chatId!==userId ? {selfChat:true}:{}), command: match?.[1].toLowerCase(), code: match?.[2], args: match?.[2]?.split(/\s+/) || [] };
 }
 // Inyectar socket y base permite probar sin conectarse a WhatsApp.
-export function createCommandHandler(sock, db, reloadSocket, answerAI = answerAsHistoria) {
+export function createCommandHandler(sock, db, reloadSocket, subbots, answerAI = answerAsHistoria) {
   return { async handleMessage(msg) {
     const ctx = parseMessage(msg, [sock.user?.id, sock.user?.lid, sock.user?.phoneNumber]);
     // Diagnóstico sin mostrar números, contenido de mensajes ni credenciales.
@@ -53,25 +55,26 @@ export function createCommandHandler(sock, db, reloadSocket, answerAI = answerAs
       return;
     }
     const reply = async text => {
-      const result = await sock.sendMessage(ctx.chatId, { text: styleBotReply(text, ctx.command) });
+      const result = await sock.sendMessage(ctx.chatId, { text: styleBotReply(text, ctx.command) }, { quoted: msg });
       console.log('[RESPUESTA] Enviada al chat');
       return result;
     };
     const replyWithImage = async (url, caption) => {
-      const result = await sock.sendMessage(ctx.chatId, {
-        image: { url },
-        caption: styleBotReply(caption, ctx.command)
-      });
+      const message = { image: Buffer.isBuffer(url) ? url : { url } };
+      if (typeof caption === 'string' && caption.length > 0) {
+        message.caption = styleBotReply(caption, ctx.command);
+      }
+      const result = await sock.sendMessage(ctx.chatId, message, { quoted: msg });
       console.log('[RESPUESTA] Imagen enviada al chat');
       return result;
     };
     const replyWithSticker = async (sticker, isAnimated = false) => {
-      const result = await sock.sendMessage(ctx.chatId, { sticker, isAnimated });
+      const result = await sock.sendMessage(ctx.chatId, { sticker, isAnimated }, { quoted: msg });
       console.log('[RESPUESTA] Sticker enviado al chat');
       return result;
     };
     const replyWithAudioSticker = async (sticker, isAnimated, audio, duration) => {
-      const result = await sendAudioSticker(sock, ctx.chatId, sticker, isAnimated, audio, duration);
+      const result = await sendAudioSticker(sock, ctx.chatId, sticker, isAnimated, audio, duration, msg);
       console.log('[RESPUESTA] Audio sticker enviado al chat');
       return result;
     };
@@ -88,21 +91,21 @@ export function createCommandHandler(sock, db, reloadSocket, answerAI = answerAs
           ...ctx, db, reply, replyWithAudioSticker, sock, rawMessage: msg
         });
         if (handledStickerAudio) return;
-        if (isHistoriaAddressed(ctx.text)) {
+        if (!msg.key?.fromMe && isHistoriaAddressed(ctx.text)) {
           const prompt = ctx.text.replace(/^\s*@?historia\b[,!?:\s-]*/i, '').trim();
-          const allowedCommands = [...commands.keys()].filter(name => !adminNames.has(name) && name !== 'chatgpt');
+          const allowedCommands = [...commands.keys()].filter(name => !adminNames.has(name) && !aiRestrictedCommands.has(name));
           const answer = await answerAI(prompt || 'Saluda al usuario de forma natural.', {
             allowedCommands,
             executeCommand: async (name, argumentsText) => {
-              if (!allowedCommands.includes(name) || adminNames.has(name) || name === 'chatgpt') {
+              if (!allowedCommands.includes(name) || adminNames.has(name) || aiRestrictedCommands.has(name)) {
                 throw new Error('Comando no permitido');
               }
-              if (argumentsText.length > 2000) throw new Error('Argumentos demasiado largos');
+              if (typeof argumentsText !== 'string' || argumentsText.length > 2000) throw new Error('Argumentos no válidos');
               const command = commands.get(name);
               const args = argumentsText.trim() ? argumentsText.trim().split(/\s+/) : [];
               await command.run({
                 ...ctx, command: name, args, db, reply, replyWithImage, replyWithSticker,
-                replyWithAudioSticker, commands, sock, rawMessage: msg
+                replyWithAudioSticker, commands, sock, rawMessage: msg, subbots
               });
               audit('comando completado: ' + name);
             }
@@ -112,7 +115,7 @@ export function createCommandHandler(sock, db, reloadSocket, answerAI = answerAs
         }
         return;
       }
-      if(adminNames.has(ctx.command)) { stage='autorización administrativa'; return await handleAdmin({...ctx,reply,rawMessage:msg,sock,reloadSocket}); }
+      if(adminNames.has(ctx.command)) { stage='autorización administrativa'; return await handleAdmin({...ctx,reply,rawMessage:msg,sock,reloadSocket,subbots}); }
       stage='búsqueda de comando';
       const cmd = commands.get(ctx.command);
       console.log('[COMANDO]', cmd ? ctx.command : 'desconocido');
@@ -120,7 +123,7 @@ export function createCommandHandler(sock, db, reloadSocket, answerAI = answerAs
       stage='ejecución o envío';
       await cmd.run({
         ...ctx, db, reply, replyWithImage, replyWithSticker, replyWithAudioSticker,
-        commands, sock, rawMessage: msg
+        commands, sock, rawMessage: msg, subbots
       });
       audit('comando completado: '+ctx.command);
       console.log('[COMANDO] Finalizado');
