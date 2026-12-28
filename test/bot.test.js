@@ -248,9 +248,9 @@ test('.ping confirma actividad y .tt guía a la descarga oficial',async()=>{
   assert.equal(sent.length,3);
   assert.match(sent[0][1].text,/Pong/);
   assert.equal(sent[1][1].edit.id,'sent-1');
-  assert.match(sent[0][1].text,/╔═══ ⋆｡ﾟ☁︎｡⋆｡ ﾟ☾ ﾟ｡⋆ 👑/);
-  assert.match(sent[0][1].text,/               \*Historia Reiss\*/);
-  assert.match(sent[0][1].text,/╚═══ ⋆｡ﾟ☁︎｡⋆｡ ﾟ☾ ﾟ｡⋆ ✨/);
+  assert.match(sent[0][1].text,/╭─ ☁️ 🌙 👑 ─╮/);
+  assert.match(sent[0][1].text,/\*Historia Reiss\*/);
+  assert.match(sent[0][1].text,/╰─ ✨ ☾ ☁️ ─╯/);
   assert.doesNotMatch(sent[0][1].text,/Con cariño, Historia/);
   assert.match(sent[2][1].text,/no descargo el video automáticamente/);
  }finally{await db.close();}
@@ -403,8 +403,10 @@ test('respuestas conservan código y logs sin decoración',()=>{
  const logs='[audit] comando completado';
  assert.equal(styleBotReply(code,'getcode'),code);
  assert.equal(styleBotReply(logs,'logs'),logs);
- assert.match(styleBotReply('Listo.','ping'),/👑/);
- assert.match(styleBotReply('Listo.','ping'),/✨/);
+ assert.equal(
+  styleBotReply('Primera línea\nSegunda línea','ping'),
+  '╭─ ☁️ 🌙 👑 ─╮\n\n*Historia Reiss*\n\nPrimera línea\nSegunda línea\n\n╰─ ✨ ☾ ☁️ ─╯'
+ );
 });
 test('.menu muestra el banner y .hola ya no está disponible',async()=>{
  const db=await new Database(':memory:').init();
