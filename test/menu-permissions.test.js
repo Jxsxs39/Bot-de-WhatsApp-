@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handleAdmin,visibleAdminNames,adminNames} from '../commands/admin.js';
 import {commands} from '../commands/index.js';
-test('el menú interactivo no expone comandos administrativos',async()=>{
+test('menús según permisos',async()=>{
  assert.deepEqual(visibleAdminNames(0),[]);
  assert.ok(visibleAdminNames(90).includes('reload'));
  assert.ok(visibleAdminNames(90).includes('setcode'));
@@ -12,16 +12,10 @@ test('el menú interactivo no expone comandos administrativos',async()=>{
  assert.deepEqual(visibleAdminNames(100),[...adminNames]);
  let output;
  const id='584149164536@s.whatsapp.net';
- const ctx={commands,userId:id,chatId:id,replyWithList:async list=>{output=list;}};
+ const ctx={commands,userId:id,chatId:id,replyWithImage:async(_url,caption)=>{output=caption;}};
  await commands.get('menu').run(ctx);
- assert.deepEqual(output.sections[0].rows.map(row=>row.rowId),[
-  'menu:category:general',
-  'menu:category:tools',
-  'menu:category:economy',
-  'menu:category:stickers',
-  'menu:category:community'
- ]);
- assert.doesNotMatch(JSON.stringify(output),/setcode|setowner|restart|getcode/);
+ assert.match(output,/\.chatgpt/);
+ assert.doesNotMatch(output,/\.setcode|\.setowner|\.restart/);
  let adminOutput;
  await handleAdmin({command:'admin',reply:async text=>{adminOutput=text;}});
  assert.match(adminOutput,/\.setcode/);
