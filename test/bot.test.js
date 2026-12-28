@@ -408,7 +408,7 @@ test('respuestas conservan código y logs sin decoración',()=>{
   '╭─ ☁️ 🌙 👑 ─╮\n\n*Historia Reiss*\n\nPrimera línea\nSegunda línea\n\n╰─ ✨ ☾ ☁️ ─╯'
  );
 });
-test('.menu muestra categorías interactivas y .hola ya no está disponible',async()=>{
+test('.menu muestra el banner y .hola ya no está disponible',async()=>{
  const db=await new Database(':memory:').init();
  try {
   const sent=[];
@@ -418,55 +418,18 @@ test('.menu muestra categorías interactivas y .hola ya no está disponible',asy
   }
   assert.equal(sent.length,3);
   assert.ok(sent[0][1].image?.url && sent[0][1].caption);
-  assert.equal(sent[1][1].title,'Historia Reiss');
-  assert.equal(sent[1][1].buttonText,'Ver categorías');
-  assert.deepEqual(sent[1][1].sections[0].rows.map(row=>row.rowId),[
-   'menu:category:general',
-   'menu:category:tools',
-   'menu:category:economy',
-   'menu:category:stickers',
-   'menu:category:community'
-  ]);
-  assert.doesNotMatch(JSON.stringify(sent[1][1]),/getcode|setowner|\.hola/);
+  assert.ok(sent[1][1].image?.url && sent[1][1].caption);
+  assert.match(sent[1][1].caption,/HISTORIA REISS/);
+  assert.match(sent[1][1].caption,/\.menu/);
+  assert.match(sent[1][1].caption,/• \.s1/);
+  assert.match(sent[1][1].caption,/• \.s2/);
+  assert.match(sent[1][1].caption,/• \.ping/);
+  assert.match(sent[1][1].caption,/• \.calc/);
+  assert.match(sent[1][1].caption,/• \.tt/);
+  assert.match(sent[1][1].caption,/• \.pin/);
+  assert.match(sent[1][1].caption,/• \.chatgpt/);
+  assert.doesNotMatch(sent[1][1].caption,/\.hola/);
   assert.match(sent[2][1].text,/Comando no encontrado/);
   assert.equal(sent[2][1].image,undefined);
  }finally{await db.close();}
-});
-test('el menú interactivo abre categorías, ejecuta comandos y solicita argumentos',async()=>{
- const db=await new Database(':memory:').init();
- try {
-  const sent=[];
-  const handler=createCommandHandler({sendMessage:async(...args)=>{sent.push(args);}},db);
-  const message=(id)=>({
-   key:{remoteJid:'123@s.whatsapp.net'},
-   message:{listResponseMessage:{singleSelectReply:{selectedRowId:id}}}
-  });
-  await handler.handleMessage(message('menu:category:general'));
-  assert.ok(sent[0][1].sections[0].rows.some(row=>row.rowId==='menu:command:dato'));
-  assert.ok(!sent[0][1].sections[0].rows.some(row=>row.rowId==='menu:command:getcode'));
-
-  await handler.handleMessage(message('menu:command:dato'));
-  assert.match(sent[1][1].text,/Dato curioso/);
-
-  await handler.handleMessage(message('menu:category:tools'));
-  await handler.handleMessage(message('menu:command:calc'));
-  assert.match(sent[3][1].text,/Escribe la operación/);
-  await handler.handleMessage({
-   key:{remoteJid:'123@s.whatsapp.net'},
-   message:{conversation:'(12 + 8) / 4'}
-  });
-  assert.match(sent[4][1].text,/Resultado: 5/);
-
-  await handler.handleMessage(message('menu:category:community'));
-  assert.deepEqual(sent[5][1].sections[0].rows.map(row=>row.rowId),[
-   'menu:command:tag',
-   'menu:command:pagomovil'
-  ]);
-  await handler.handleMessage(message('menu:command:tag'));
-  assert.match(sent[6][1].text,/aviso que quieres enviar/);
-
-  await handler.handleMessage(message('menu:command:getcode'));
-  assert.match(sent[7][1].text,/no está disponible en el menú/);
-  assert.equal(sent.length,8);
- } finally {await db.close();}
 });
